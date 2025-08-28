@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Document</title>
+</head>
+<body>
+
+
+    <h1>Meu Código</h1>
+    import sqlite3
+import ttkbootstrap as tb
+from ttkbootstrap.constants import *
+from tkinter import messagebox
+from datetime import datetime, timedelta
+
+# Banco de Dados
+conn = sqlite3.connect('boletos.db')
+cursor = conn.cursor()
+
+# Criação da tabela principal
+cursor.execute('''
+    CREATE TABLE IF NOT EXISTS boletos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fornecedor TEXT,
+        numero_nota TEXT,
+        data_vencimento TEXT,
+        qtd_parcelas INTEGER,
+        valor_primeira_parcela REAL
+    )
+''')
+conn.commit()
+
+# Verifica e adiciona coluna 'status' se não existir
+cursor.execute("PRAGMA table_info(boletos)")
+colunas = [col[1] for col in cursor.fetchall()]
+if 'status' not in colunas:
+    cursor.execute("ALTER TABLE boletos ADD COLUMN status INTEGER DEFAULT 0")
+    conn.commit()
+
+# Funções
+def salvar_boleto():
+    fornecedor = entry_fornecedor.get()
+    nota = entry_nota.get()
+    vencimento = entry_vencimento.get()
+    parcelas = entry_parcelas.get()
+    valor = entry_valor.get()
+
+    if not (fornecedor and nota and vencimento and parcelas and valor):
+        messagebox.showwarning("Atenção", "Preencha todos os campos.")
+        return
+
+    try:
+        cursor.execute('''
+            INSERT INTO boletos (fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela, status)
+            VALUES (?, ?, ?, ?, ?, 0)
+        ''', (fornecedor, nota, vencimento, int(parcelas), float(valor)))
+        conn.commit()
+        messagebox.showinfo("Sucesso", "Boleto salvo.")
+        limpar_campos()
+        atualizar_tabela()
+        verificar_vencimentos()
+    except Exception as e:
+        messagebox.showerror("Erro", f"Erro ao salvar: {e}")
+
+def limpar_campos():
+    entry_fornecedor.delete(0, END)
+    entry_nota.delete(0, END)
+    entry_vencimento.delete(0, END)
+    entry_parcelas.delete(0, END)
+    entry_valor.delete(0, END)
+
+def atualizar_tabela(filtro=""):
+    for item in tree.get_children():
+        tree.delete(item)
+
+    if filtro:
+        cursor.execute("""
+            SELECT id, fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela
+            FROM boletos WHERE status = 0 AND fornecedor LIKE ?
+        """, ('%' + filtro + '%',))
+    else:
+        cursor.execute("""
+            SELECT id, fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela
+            FROM boletos WHERE status = 0
+        """)
+
+    hoje = datetime.now().date()
+
+    for row in cursor.fetchall():
+        try:
+            vencimento = datetime.strptime(row[3], "%d/%m/%Y").date()
+            dias_restantes = (vencimento - hoje).days
+
+            if dias_restantes <= 3:
+                tree.insert('', END, values=row, tags=('vermelho',))
+            elif 4 <= dias_restantes <= 7:
+                tree.insert('', END, values=row, tags=('laranja',))
+            else:
+                tree.insert('', END, values=row)
+        except Exception:
+            tree.insert('', END, values=row)
+
+def buscar():
+    filtro = entry_busca.get()
+    atualizar_tabela(filtro)
+
+def excluir_registro():
+    selecionado = tree.selection()
+    if not selecionado:
+        messagebox.showwarning("Atenção", "Selecione um registro para excluir.")
+        return
+    confirm = messagebox.askyesno("Confirmação", "Deseja realmente excluir este boleto?")
+    if confirm:
+        item = tree.item(selecionado)
+        boleto_id = item['values'][0]
+        cursor.execute("UPDATE boletos SET status = 1 WHERE id = ?", (boleto_id,))
+        conn.commit()
+        tree.delete(selecionado)
+
+# NOVA FUNÇÃO: Verifica boletos próximos do vencimento
+def verificar_vencimentos():
+    hoje = datetime.now().date()
+    cursor.execute("""
+        SELECT fornecedor, numero_nota, data_vencimento
+        FROM boletos
+        WHERE status = 0
+    """)
+    for fornecedor, nota, data_str in cursor.fetchall():
+        try:
+            vencimento = datetime.strptime(data_str, "%d/%m/%Y").date()
+            dias_restantes = (vencimento - hoje).days
+            if dias_restantes in [3, 2, 1]:
+                messagebox.showinfo("Aviso de Vencimento",
+                                    f"O boleto da nota {nota} do fornecedor {fornecedor} vence em {dias_restantes} dia(s).")
+        except Exception:
+            continue
+
+# Interface gráfica
+app = tb.Window(themename="flatly")
+app.title("Gestão de Boletos")
+app.geometry("850x600")
+
+# Abas
+notebook = tb.Notebook(app)
+notebook.pack(fill=BOTH, expand=True, padx=10, pady=10)
+
+# === Aba Cadastro ===
+aba_cadastro = tb.Frame(notebook, padding=20)
+notebook.add(aba_cadastro, text="Cadastrar Boleto")
+
+tb.Label(aba_cadastro, text="Fornecedor:").grid(row=0, column=0, sticky=W, pady=5)
+entry_fornecedor = tb.Entry(aba_cadastro, width=50)
+entry_fornecedor.grid(row=0, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Número da Nota:").grid(row=1, column=0, sticky=W, pady=5)
+entry_nota = tb.Entry(aba_cadastro, width=50)
+entry_nota.grid(row=1, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Data de Vencimento (dd/mm/aaaa):").grid(row=2, column=0, sticky=W, pady=5)
+entry_vencimento = tb.Entry(aba_cadastro, width=50)
+entry_vencimento.grid(row=2, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Quantidade de Parcelas:").grid(row=3, column=0, sticky=W, pady=5)
+entry_parcelas = tb.Entry(aba_cadastro, width=50)
+entry_parcelas.grid(row=3, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Valor da Primeira Parcela (R$):").grid(row=4, column=0, sticky=W, pady=5)
+entry_valor = tb.Entry(aba_cadastro, width=50)
+entry_valor.grid(row=4, column=1, pady=5)
+
+btn_salvar = tb.Button(aba_cadastro, text="Salvar Boleto", bootstyle=SUCCESS, command=salvar_boleto)
+btn_salvar.grid(row=5, column=1, sticky=E, pady=20)
+
+# === Aba Consulta ===
+aba_consulta = tb.Frame(notebook, padding=10)
+notebook.add(aba_consulta, text="Consultar Boletos")
+
+# Campo de busca
+frame_busca = tb.Frame(aba_consulta)
+frame_busca.pack(fill=X, pady=10)
+
+tb.Label(frame_busca, text="Buscar por Fornecedor:").pack(side=LEFT, padx=5)
+entry_busca = tb.Entry(frame_busca, width=30)
+entry_busca.pack(side=LEFT)
+btn_buscar = tb.Button(frame_busca, text="Buscar", bootstyle=INFO, command=buscar)
+btn_buscar.pack(side=LEFT, padx=5)
+
+btn_excluir = tb.Button(frame_busca, text="Excluir Selecionado", bootstyle=DANGER, command=excluir_registro)
+btn_excluir.pack(side=RIGHT, padx=5)
+
+# Tabela
+columns = ("ID", "Fornecedor", "Nota", "Vencimento", "Parcelas", "Valor")
+tree = tb.Treeview(aba_consulta, columns=columns, show="headings", bootstyle="info")
+
+for col in columns:
+    tree.heading(col, text=col)
+    tree.column(col, anchor="center", width=120)
+
+# CONFIGURAÇÃO DAS CORES
+tree.tag_configure('vermelho', foreground='red')
+tree.tag_configure('laranja', foreground='orange')
+
+tree.pack(fill=BOTH, expand=True, pady=10)
+
+# Inicializa tabela e verifica vencimentos
+atualizar_tabela()
+verificar_vencimentos()
+
+# Executa aplicação
+app.mainloop()
+conn.close()
+    
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8">
+  <title>Exemplo com Imagem</title>
+</head>
+<body>
+
+  <h1>Imagens do programa</h1>
+  <img src="boleto1.png" alt="Minha Foto" width="300">
+    <img src="boleto2.png" alt="Minha Foto" width="300">
+
+
+
+  <script>
+    // Código de outro sistema em JavaScript
+    <!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Document</title>
+</head>
+<body>
+    import sqlite3
+import ttkbootstrap as tb
+from ttkbootstrap.constants import *
+from tkinter import messagebox
+from datetime import datetime, timedelta
+
+# Banco de Dados
+conn = sqlite3.connect('boletos.db')
+cursor = conn.cursor()
+
+# Criação da tabela principal
+cursor.execute('''
+    CREATE TABLE IF NOT EXISTS boletos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fornecedor TEXT,
+        numero_nota TEXT,
+        data_vencimento TEXT,
+        qtd_parcelas INTEGER,
+        valor_primeira_parcela REAL
+    )
+''')
+conn.commit()
+
+# Verifica e adiciona coluna 'status' se não existir
+cursor.execute("PRAGMA table_info(boletos)")
+colunas = [col[1] for col in cursor.fetchall()]
+if 'status' not in colunas:
+    cursor.execute("ALTER TABLE boletos ADD COLUMN status INTEGER DEFAULT 0")
+    conn.commit()
+
+# Funções
+def salvar_boleto():
+    fornecedor = entry_fornecedor.get()
+    nota = entry_nota.get()
+    vencimento = entry_vencimento.get()
+    parcelas = entry_parcelas.get()
+    valor = entry_valor.get()
+
+    if not (fornecedor and nota and vencimento and parcelas and valor):
+        messagebox.showwarning("Atenção", "Preencha todos os campos.")
+        return
+
+    try:
+        cursor.execute('''
+            INSERT INTO boletos (fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela, status)
+            VALUES (?, ?, ?, ?, ?, 0)
+        ''', (fornecedor, nota, vencimento, int(parcelas), float(valor)))
+        conn.commit()
+        messagebox.showinfo("Sucesso", "Boleto salvo.")
+        limpar_campos()
+        atualizar_tabela()
+        verificar_vencimentos()
+    except Exception as e:
+        messagebox.showerror("Erro", f"Erro ao salvar: {e}")
+
+def limpar_campos():
+    entry_fornecedor.delete(0, END)
+    entry_nota.delete(0, END)
+    entry_vencimento.delete(0, END)
+    entry_parcelas.delete(0, END)
+    entry_valor.delete(0, END)
+
+def atualizar_tabela(filtro=""):
+    for item in tree.get_children():
+        tree.delete(item)
+
+    if filtro:
+        cursor.execute("""
+            SELECT id, fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela
+            FROM boletos WHERE status = 0 AND fornecedor LIKE ?
+        """, ('%' + filtro + '%',))
+    else:
+        cursor.execute("""
+            SELECT id, fornecedor, numero_nota, data_vencimento, qtd_parcelas, valor_primeira_parcela
+            FROM boletos WHERE status = 0
+        """)
+
+    hoje = datetime.now().date()
+
+    for row in cursor.fetchall():
+        try:
+            vencimento = datetime.strptime(row[3], "%d/%m/%Y").date()
+            dias_restantes = (vencimento - hoje).days
+
+            if dias_restantes <= 3:
+                tree.insert('', END, values=row, tags=('vermelho',))
+            elif 4 <= dias_restantes <= 7:
+                tree.insert('', END, values=row, tags=('laranja',))
+            else:
+                tree.insert('', END, values=row)
+        except Exception:
+            tree.insert('', END, values=row)
+
+def buscar():
+    filtro = entry_busca.get()
+    atualizar_tabela(filtro)
+
+def excluir_registro():
+    selecionado = tree.selection()
+    if not selecionado:
+        messagebox.showwarning("Atenção", "Selecione um registro para excluir.")
+        return
+    confirm = messagebox.askyesno("Confirmação", "Deseja realmente excluir este boleto?")
+    if confirm:
+        item = tree.item(selecionado)
+        boleto_id = item['values'][0]
+        cursor.execute("UPDATE boletos SET status = 1 WHERE id = ?", (boleto_id,))
+        conn.commit()
+        tree.delete(selecionado)
+
+# NOVA FUNÇÃO: Verifica boletos próximos do vencimento
+def verificar_vencimentos():
+    hoje = datetime.now().date()
+    cursor.execute("""
+        SELECT fornecedor, numero_nota, data_vencimento
+        FROM boletos
+        WHERE status = 0
+    """)
+    for fornecedor, nota, data_str in cursor.fetchall():
+        try:
+            vencimento = datetime.strptime(data_str, "%d/%m/%Y").date()
+            dias_restantes = (vencimento - hoje).days
+            if dias_restantes in [3, 2, 1]:
+                messagebox.showinfo("Aviso de Vencimento",
+                                    f"O boleto da nota {nota} do fornecedor {fornecedor} vence em {dias_restantes} dia(s).")
+        except Exception:
+            continue
+
+# Interface gráfica
+app = tb.Window(themename="flatly")
+app.title("Gestão de Boletos")
+app.geometry("850x600")
+
+# Abas
+notebook = tb.Notebook(app)
+notebook.pack(fill=BOTH, expand=True, padx=10, pady=10)
+
+# === Aba Cadastro ===
+aba_cadastro = tb.Frame(notebook, padding=20)
+notebook.add(aba_cadastro, text="Cadastrar Boleto")
+
+tb.Label(aba_cadastro, text="Fornecedor:").grid(row=0, column=0, sticky=W, pady=5)
+entry_fornecedor = tb.Entry(aba_cadastro, width=50)
+entry_fornecedor.grid(row=0, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Número da Nota:").grid(row=1, column=0, sticky=W, pady=5)
+entry_nota = tb.Entry(aba_cadastro, width=50)
+entry_nota.grid(row=1, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Data de Vencimento (dd/mm/aaaa):").grid(row=2, column=0, sticky=W, pady=5)
+entry_vencimento = tb.Entry(aba_cadastro, width=50)
+entry_vencimento.grid(row=2, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Quantidade de Parcelas:").grid(row=3, column=0, sticky=W, pady=5)
+entry_parcelas = tb.Entry(aba_cadastro, width=50)
+entry_parcelas.grid(row=3, column=1, pady=5)
+
+tb.Label(aba_cadastro, text="Valor da Primeira Parcela (R$):").grid(row=4, column=0, sticky=W, pady=5)
+entry_valor = tb.Entry(aba_cadastro, width=50)
+entry_valor.grid(row=4, column=1, pady=5)
+
+btn_salvar = tb.Button(aba_cadastro, text="Salvar Boleto", bootstyle=SUCCESS, command=salvar_boleto)
+btn_salvar.grid(row=5, column=1, sticky=E, pady=20)
+
+# === Aba Consulta ===
+aba_consulta = tb.Frame(notebook, padding=10)
+notebook.add(aba_consulta, text="Consultar Boletos")
+
+# Campo de busca
+frame_busca = tb.Frame(aba_consulta)
+frame_busca.pack(fill=X, pady=10)
+
+tb.Label(frame_busca, text="Buscar por Fornecedor:").pack(side=LEFT, padx=5)
+entry_busca = tb.Entry(frame_busca, width=30)
+entry_busca.pack(side=LEFT)
+btn_buscar = tb.Button(frame_busca, text="Buscar", bootstyle=INFO, command=buscar)
+btn_buscar.pack(side=LEFT, padx=5)
+
+btn_excluir = tb.Button(frame_busca, text="Excluir Selecionado", bootstyle=DANGER, command=excluir_registro)
+btn_excluir.pack(side=RIGHT, padx=5)
+
+# Tabela
+columns = ("ID", "Fornecedor", "Nota", "Vencimento", "Parcelas", "Valor")
+tree = tb.Treeview(aba_consulta, columns=columns, show="headings", bootstyle="info")
+
+for col in columns:
+    tree.heading(col, text=col)
+    tree.column(col, anchor="center", width=120)
+
+# CONFIGURAÇÃO DAS CORES
+tree.tag_configure('vermelho', foreground='red')
+tree.tag_configure('laranja', foreground='orange')
+
+tree.pack(fill=BOTH, expand=True, pady=10)
+
+# Inicializa tabela e verifica vencimentos
+atualizar_tabela()
+verificar_vencimentos()
+
+# Executa aplicação
+app.mainloop()
+conn.close()
+  </script>
+
+</body>
+</html>
